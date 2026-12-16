@@ -1,0 +1,37 @@
+{
+  "raw_rows": 32581,
+  "cleaned_rows": 32409,
+  "train": 22686,
+  "validation": 4861,
+  "test": 4862,
+  "threshold": 0.4222955107688904,
+  "default_rate": 0.21863430686960098,
+  "roc_auc": 0.9407873835195031,
+  "average_precision": 0.8926192017559575,
+  "precision": 0.9466019417475728,
+  "recall": 0.7337723424270931,
+  "f1": 0.8267090620031796,
+  "confusion_matrix": [
+    [
+      3755,
+      44
+    ],
+    [
+      283,
+      780
+    ]
+  ],
+  "mean_absolute_shap": {
+    "loan_percent_income": 0.8202346563339233,
+    "person_home_ownership": 0.7199059128761292,
+    "person_income": 0.6647077202796936,
+    "loan_grade": 0.5621454119682312,
+    "loan_int_rate": 0.5073580145835876,
+    "loan_intent": 0.4644579589366913,
+    "person_emp_length": 0.1599569320678711,
+    "loan_amnt": 0.10084785521030426,
+    "person_age": 0.0648084431886673,
+    "cb_person_cred_hist_length": 0.01921241357922554,
+    "cb_person_default_on_file": 0.0026201619766652584
+  }
+}
