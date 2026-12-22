@@ -4,11 +4,60 @@ import json
 import numpy as np
 import pandas as pd
 import xgboost as xgb
-from sklearn.metrics import (average_precision_score, confusion_matrix, f1_score,
-                             precision_recall_curve, precision_score, recall_score, roc_auc_score)
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    average_precision_score, brier_score_loss, confusion_matrix,
+    precision_recall_curve, roc_auc_score,
+)
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 
 from features import MODEL, ROOT, contributions, encode
+
+
+def best_cutoff(actual, scores):
+    precision, recall, cutoffs = precision_recall_curve(actual, scores)
+    f1 = 2 * precision * recall / np.maximum(precision + recall, 1e-12)
+    return float(cutoffs[np.argmax(f1[:-1])])
+
+
+def operating_point(actual, scores, threshold):
+    matrix = confusion_matrix(actual, scores >= threshold, labels=[0, 1])
+    _, fp, fn, tp = matrix.ravel().tolist()
+    return {
+        "threshold": threshold,
+        "precision": tp / max(tp + fp, 1),
+        "recall": tp / max(tp + fn, 1),
+        "f1": 2 * tp / max(2 * tp + fp + fn, 1),
+        "confusion_matrix": matrix.tolist(),
+    }
+
+
+def evaluate(actual, scores, threshold):
+    return {
+        **operating_point(actual, scores, threshold),
+        "roc_auc": float(roc_auc_score(actual, scores)),
+        "average_precision": float(average_precision_score(actual, scores)),
+        "brier_score": float(brier_score_loss(actual, scores)),
+    }
+
+
+def paired_interval(actual, boosted, baseline):
+    # Reuse each bootstrap draw for both models to preserve paired outcomes.
+    rng = np.random.default_rng(42)
+    gains = []
+    for _ in range(2000):
+        rows = rng.integers(len(actual), size=len(actual))
+        target = actual[rows]
+        positives = target.sum()
+        scores = []
+        for prediction in (boosted[rows], baseline[rows]):
+            hits = np.count_nonzero(prediction & target)
+            scores.append(2 * hits / max(positives + prediction.sum(), 1))
+        gains.append(scores[0] - scores[1])
+    return np.quantile(gains, [0.025, 0.975]).tolist()
 
 
 def main():
@@ -26,21 +75,39 @@ def main():
              tree_method="hist", nthread=2),
         xgb.DMatrix(X.loc[train], label=y.loc[train]), num_boost_round=240)
     validation_scores = booster.predict(xgb.DMatrix(X.loc[val]))
-    p, r, cutoffs = precision_recall_curve(y.loc[val], validation_scores)
-    f1 = 2 * p[:-1] * r[:-1] / np.maximum(p[:-1] + r[:-1], 1e-12)
-    threshold = float(cutoffs[np.argmax(f1)])
+    baseline = make_pipeline(
+        SimpleImputer(strategy="median", add_indicator=True),
+        StandardScaler(),
+        LogisticRegression(max_iter=1000),
+    )
+    baseline.fit(X.loc[train], y.loc[train])
+    baseline_validation = baseline.predict_proba(X.loc[val])[:, 1]
+    threshold = best_cutoff(y.loc[val], validation_scores)
+    baseline_threshold = best_cutoff(y.loc[val], baseline_validation)
+
     test_matrix = xgb.DMatrix(X.loc[test])
     scores = booster.predict(test_matrix)
-    labels = scores >= threshold
-    actual = y.loc[test]
+    baseline_scores = baseline.predict_proba(X.loc[test])[:, 1]
+    actual = y.loc[test].to_numpy()
     effects, _ = contributions(booster, test_matrix)
-    report = dict(raw_rows=len(raw), cleaned_rows=len(df), train=len(train),
-                  validation=len(val), test=len(test), threshold=threshold,
-                  default_rate=float(actual.mean()), roc_auc=float(roc_auc_score(actual, scores)),
-                  average_precision=float(average_precision_score(actual, scores)),
-                  precision=float(precision_score(actual, labels)), recall=float(recall_score(actual, labels)),
-                  f1=float(f1_score(actual, labels)), confusion_matrix=confusion_matrix(actual, labels).tolist(),
-                  mean_absolute_shap=effects.abs().mean().sort_values(ascending=False).to_dict())
+    report = {
+        "raw_rows": len(raw),
+        "cleaned_rows": len(df),
+        "train": len(train),
+        "validation": len(val),
+        "test": len(test),
+        "default_rate": float(actual.mean()),
+        **evaluate(actual, scores, threshold),
+        "logistic_regression": evaluate(actual, baseline_scores, baseline_threshold),
+        "threshold_comparison": [
+            operating_point(actual, scores, cutoff)
+            for cutoff in (0.20, threshold, 0.50)
+        ],
+        "paired_f1_gain_95pct": paired_interval(
+            actual, scores >= threshold, baseline_scores >= baseline_threshold
+        ),
+        "mean_absolute_shap": effects.abs().mean().sort_values(ascending=False).to_dict(),
+    }
     MODEL.mkdir(exist_ok=True)
     booster.save_model(MODEL / "booster.json")
     (MODEL / "evaluation.json").write_text(json.dumps(report, indent=2) + "\n")

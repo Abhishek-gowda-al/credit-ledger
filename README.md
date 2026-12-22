@@ -6,6 +6,29 @@ Estimate default risk for a sample loan and see which three application fields m
 
 The demo runs on Render's free plan. The first visit after inactivity can take longer while the server starts.
 
+## Model comparison
+
+On the same 4,862 held-out applications, **XGBoost detected 61 more defaults and raised 342 fewer false alarms** than logistic regression. The test set contained 1,063 defaults (21.9%). Each model used its own cutoff chosen on validation data to maximize F1.
+
+| Model | Cutoff | ROC-AUC | Average precision | Precision | Recall | F1 | Brier score ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Logistic regression | 34.62% | 0.8613 | 0.7042 | 65.1% | 67.6% | 0.6633 | 0.1063 |
+| **XGBoost** | **42.23%** | **0.9408** | **0.8926** | **94.7%** | **73.4%** | **0.8267** | **0.0560** |
+
+The **0.1634 F1 gain** had a 95% paired bootstrap interval of **0.1450 to 0.1829**. Each of 2,000 draws resampled the same test rows for both models, with the fitted models and cutoffs fixed. This interval captures test-sample variability on one split. The Brier score measures mean squared probability error, where lower is better.
+
+## How the cutoff changes errors
+
+| XGBoost cutoff | Defaults detected | Missed defaults | False alarms | Precision | Recall | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20% | 857 | 206 | 306 | 73.7% | 80.6% | 0.7700 |
+| **42.23% (deployed)** | **780** | **283** | **44** | **94.7%** | **73.4%** | **0.8267** |
+| 50% | 763 | 300 | 20 | 97.4% | 71.8% | 0.8267 |
+
+At 42.23% and 50%, F1 rounds to the same value. The deployed cutoff catches **17 additional defaults** at the cost of **24 additional false alarms**. Lowering it further to 20% catches another 77 defaults and adds 262 false alarms. The two fixed cutoffs illustrate sensitivity. Only validation data determined the deployed cutoff.
+
+F1 balances precision and recall when error costs are unknown. Real lending decisions would require explicit costs, calibration checks and subgroup analysis. The demo uses benchmark data and is intended for sample applications. [Full metrics and confusion matrices](model/evaluation.json)
+
 ## Run the app locally
 
 Install 64-bit Python 3.12 and Git. The reference environment uses Python 3.12.10. The repository includes the trained model and its classification threshold, so you can start the app immediately after installing its runtime dependencies.
@@ -53,24 +76,14 @@ The checks load the UI, CSS, JavaScript and API docs, submit two applications, a
 
 1. Download and extract the public [Credit Risk Dataset archive](https://www.kaggle.com/api/v1/datasets/download/laotse/credit-risk-dataset). Put `credit_risk_dataset.csv` alongside `train.py`. The reference CSV has 32,581 rows and SHA-256 `ce3c6d2167717bf1627d1c0c81cbccd28323cd4aa7b96d542599366d5ff6aac8` before any line-ending conversion. [Dataset description](https://www.kaggle.com/datasets/laotse/credit-risk-dataset)
 2. Use the project environment created above. On Windows run the commands below. On macOS or Linux, substitute `.venv/bin/python` for `.\.venv\Scripts\python.exe`.
-3. The script regenerates the two files in `model/`. Restart Uvicorn to serve the regenerated model and rerun the verification script.
+3. The script fits both models and regenerates the XGBoost model and evaluation report in `model/`. Compare `logistic_regression`, `threshold_comparison` and `paired_f1_gain_95pct` in the report with the tables above. Confusion matrices use rows for actual classes and columns for predicted classes, ordered 0 then 1. Restart Uvicorn to serve the regenerated model and rerun the verification script.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-train.txt
 .\.venv\Scripts\python.exe train.py
 ```
 
-Cleaning removes duplicate records and invalid ages, employment lengths, incomes and loan amounts. XGBoost handles missing numeric values. Training uses 240 boosting rounds. Two stratified splits with seed 42 allocate 22,686 records to training, 4,861 to threshold selection and 4,862 to testing. The cutoff of 0.42229551 maximizes validation F1.
-
-| Held-out metric | Result |
-| --- | ---: |
-| ROC-AUC | 0.9408 |
-| Average precision | 0.8926 |
-| Precision | 0.9466 |
-| Recall | 0.7338 |
-| F1 | 0.8267 |
-
-The model flagged 780 of 1,063 defaults and produced 44 false positives. These results measure performance on one random split of the benchmark dataset. Calibration on real applicants and fairness across groups have not been evaluated. Use sample applications for the demo. [Full evaluation results](model/evaluation.json)
+Cleaning removes duplicate records and invalid ages, employment lengths, incomes and loan amounts. Both models use the same 11 inputs and one-hot encoding. Logistic regression uses median imputation with missingness indicators and standardization fitted on the training split. XGBoost handles missing values directly and uses 240 boosting rounds. Two stratified splits with seed 42 allocate 22,686 records to training, 4,861 to threshold selection and 4,862 to testing. The cutoff of 0.42229551 maximizes validation F1.
 
 ## Deploy your own copy
 
